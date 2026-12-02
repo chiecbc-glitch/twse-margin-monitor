@@ -1,0 +1,51 @@
+name: Update TWSE margin data
+
+on:
+  schedule:
+    # 台灣時間 21:30 與 23:30（週一至週五）。融資融券資料收盤後才公布，兩次互為補抓。
+    - cron: "30 13 * * 1-5"
+    - cron: "30 15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "往回補抓幾天（首次回溯 2 年請填 730）"
+        default: "7"
+      budget_minutes:
+        description: "單次最長執行分鐘數（回溯請填 330）"
+        default: "20"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: margin-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch data
+        continue-on-error: true
+        run: python fetch_margin.py --days "${{ inputs.days || '7' }}" --budget-minutes "${{ inputs.budget_minutes || '20' }}"
+
+      - name: Commit data
+        if: always()
+        run: |
+          git config user.name "margin-bot"
+          git config user.email "margin-bot@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "沒有新資料"
+          else
+            git commit -m "data: update margin $(date -u +%F)"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push
+          fi
