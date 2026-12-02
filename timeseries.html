@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>融資餘額時間序列｜台股融資餘額監測</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--up:#d92d20;--down:#039855;--accent:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1014;--card:#171a21;--text:#e8eaed;--muted:#9aa0a6;--line:#2a2f3a;--up:#f97066;--down:#32d583;--accent:#6ea8fe}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--muted);font-size:13px;margin-top:2px}
+a{color:var(--accent)}
+button,input{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button{cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.4;cursor:not-allowed}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:10px}
+.row:last-child{margin-bottom:0}
+.lbl{color:var(--muted);font-size:12px;min-width:56px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px}
+.chip{display:inline-flex;align-items:center;padding:3px 10px;font-size:13px}
+.chip.off{opacity:.4;text-decoration:line-through}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.chart{position:relative;width:100%}
+.chart svg{display:block}
+.ax{fill:var(--muted);font-size:11px}
+.tip{position:absolute;top:8px;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none;white-space:nowrap;z-index:2}
+.tip b{display:block;margin-bottom:2px}
+.empty{padding:40px 16px;text-align:center;color:var(--muted)}
+.note{color:var(--muted);font-size:12px;margin:4px 0 8px}
+.tbl{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{position:sticky;top:0;background:var(--card);color:var(--muted);font-weight:500;font-size:12px}
+h2{font-size:15px;margin:0}
+.stats{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;margin-top:8px;color:var(--muted)}
+.stats b{color:var(--text);font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>融資餘額時間序列</h1>
+      <div class="sub" id="asof">載入中…</div>
+    </div>
+    <div class="row" style="margin:0"><a href="index.html">← 回總覽頁</a><button class="primary" id="reload">↻ 重新載入資料</button></div>
+  </header>
+  <div id="main"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const PALETTE = ["#2563eb","#f59e0b","#10b981","#ef4444","#8b5cf6","#06b6d4","#ec4899","#64748b"];
+const MKT_COLOR = "#111827", MKT_COLOR_DARK = "#e5e7eb";
+const dark = () => matchMedia("(prefers-color-scheme:dark)").matches;
+const METRICS = {
+  units:{t:"融資餘額（張）",note:"各類別的融資今日餘額，單位：張"},
+  index:{t:"指數化（起點＝100）",note:"以所選區間第一天為 100，方便比較不同規模的類別走勢"},
+  diff:{t:"單日增減（張）",note:"當日餘額 − 前一交易日餘額（區間第一天無前日資料，不顯示）"},
+  share:{t:"占整體融資比（%）",note:"類別融資張數 ÷ 整體融資張數"},
+  amount:{t:"整體融資金額（億元）",note:"僅整體市場有金額資料（證交所未提供產業別金額），此模式忽略類別選擇"}
+};
+const state = {metric:"units", start:null, end:null, sel:new Set(["mkt","24"])};
+let D = null, CUR = null;
+
+const fmt = n => n==null||isNaN(n) ? "–" : Math.round(n).toLocaleString("en-US");
+const fmtDec = (n,d=2) => n==null||isNaN(n) ? "–" : n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+
+function load(){
+  $("#reload").disabled = true;
+  const old = document.getElementById("dataScript"); if(old) old.remove();
+  delete window.MARGIN_DATA;
+  const s = document.createElement("script");
+  s.id="dataScript"; s.src="data/margin.js?t="+Date.now();
+  s.onload=()=>{D=window.MARGIN_DATA;$("#reload").disabled=false;init()};
+  s.onerror=()=>{D=null;$("#reload").disabled=false;init()};
+  document.body.appendChild(s);
+}
+$("#reload").onclick = load;
+
+function init(){
+  if(!D||!D.rows||!D.rows.length){
+    $("#asof").textContent="尚無資料";
+    $("#main").innerHTML='<div class="panel empty">還沒有資料，請先執行爬蟲（見 README）。</div>';return;
+  }
+  const first=D.rows[0].date,last=D.rows[D.rows.length-1].date;
+  if(!state.start||state.start<first)state.start=first;
+  if(!state.end||state.end>last)state.end=last;
+  if(!state.start||state.start>state.end){state.start=first;state.end=last}
+  $("#asof").textContent=`資料 ${first} ～ ${last}　・　共 ${D.rows.length} 個交易日`;
+  draw();
+}
+
+/* ---------- 圖表 ---------- */
+function ticks(min,max,n=5){
+  if(min===max){min-=1;max+=1}
+  const raw=(max-min)/n,p=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/p;
+  const step=(f<1.5?1:f<3?2:f<7?5:10)*p,lo=Math.floor(min/step)*step,hi=Math.ceil(max/step)*step,t=[];
+  for(let v=lo;v<=hi+step/2;v+=step)t.push(+v.toFixed(10));return t;
+}
+function lineChart(el,dates,series,o){
+  const W=Math.max(el.clientWidth,300),H=360,m={l:70,r:14,t:12,b:28},iw=W-m.l-m.r,ih=H-m.t-m.b;
+  let mn=Infinity,mx=-Infinity;
+  series.forEach(s=>s.values.forEach(v=>{if(v!=null){mn=Math.min(mn,v);mx=Math.max(mx,v)}}));
+  if(!isFinite(mn)){el.innerHTML='<div class="empty">沒有可顯示的資料（請至少選一個類別）</div>';return}
+  const tk=ticks(mn,mx),lo=tk[0],hi=tk[tk.length-1],n=dates.length;
+  const X=i=>m.l+(n<2?iw/2:i*iw/(n-1)),Y=v=>m.t+ih-(v-lo)/((hi-lo)||1)*ih;
+  let g="";
+  tk.forEach(v=>{g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v===0?"var(--muted)":"var(--line)"}"/><text class="ax" x="${m.l-8}" y="${Y(v)+4}" text-anchor="end">${o.fmtY(v)}</text>`});
+  const nx=Math.min(6,n);
+  for(let k=0;k<nx;k++){const i=nx<2?0:Math.round(k*(n-1)/(nx-1));g+=`<text class="ax" x="${X(i)}" y="${H-8}" text-anchor="${k==0?"start":k==nx-1?"end":"middle"}">${dates[i]}</text>`}
+  series.forEach(s=>{
+    let d="",pen=false;
+    s.values.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?"L":"M")+X(i).toFixed(1)+","+Y(v).toFixed(1);pen=true});
+    g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    if(n<=40)s.values.forEach((v,i)=>{if(v!=null)g+=`<circle cx="${X(i)}" cy="${Y(v)}" r="2.5" fill="${s.color}"/>`});
+  });
+  el.innerHTML=`<svg width="${W}" height="${H}" role="img" aria-label="${o.label}">${g}<line id="vl" y1="${m.t}" y2="${m.t+ih}" stroke="var(--muted)" stroke-dasharray="3 3" style="display:none"/></svg><div class="tip"></div>`;
+  const svg=el.querySelector("svg"),vl=el.querySelector("#vl"),tip=el.querySelector(".tip");
+  svg.addEventListener("pointermove",e=>{
+    const r=svg.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round((e.clientX-r.left-m.l)/iw*(n-1))));
+    vl.setAttribute("x1",X(i));vl.setAttribute("x2",X(i));vl.style.display="";
+    tip.innerHTML=`<b>${dates[i]}</b>`+series.map(s=>`<div><span class="sw" style="background:${s.color}"></span>${s.name}　${s.values[i]==null?"–":o.fmtTip(s.values[i])}</div>`).join("");
+    tip.style.display="block";const tw=tip.offsetWidth;tip.style.left=(X(i)+tw+20>W?X(i)-tw-12:X(i)+12)+"px";
+  });
+  svg.addEventListener("pointerleave",()=>{vl.style.display="none";tip.style.display="none"});
+}
+
+/* ---------- 資料轉換 ---------- */
+function cats(){
+  const list=[{id:"mkt",name:"整體市場",color:dark()?MKT_COLOR_DARK:MKT_COLOR,get:r=>r.margin_units}];
+  Object.keys(D.industries).forEach((c,i)=>list.push({id:c,name:D.industries[c],color:PALETTE[i],get:r=>r.ind&&r.ind[c]!=null?r.ind[c]:null}));
+  return list;
+}
+function build(){
+  const all=D.rows, si=all.findIndex(r=>r.date>=state.start);
+  let ei=-1;for(let i=all.length-1;i>=0;i--){if(all[i].date<=state.end){ei=i;break}}
+  if(si<0||ei<si)return null;
+  const view=all.slice(si,ei+1), prevRow=si>0?all[si-1]:null;
+  const m=state.metric;
+  let list=m==="amount"?[{id:"amt",name:"整體融資金額",color:dark()?MKT_COLOR_DARK:MKT_COLOR,get:r=>r.margin_amount_k/1e5}]:cats().filter(c=>state.sel.has(c.id));
+  const series=list.map(c=>{
+    const raw=view.map(c.get);
+    let values;
+    if(m==="units"||m==="amount")values=raw;
+    else if(m==="index"){const b=raw.find(v=>v!=null);values=raw.map(v=>v==null?null:v/b*100)}
+    else if(m==="diff")values=raw.map((v,i)=>{const p=i>0?raw[i-1]:(prevRow?c.get(prevRow):null);return v==null||p==null?null:v-p});
+    else values=view.map((r,i)=>raw[i]==null?null:raw[i]/r.margin_units*100);
+    return {name:c.name,color:c.color,values,raw};
+  });
+  return {view,dates:view.map(r=>r.date),series,m};
+}
+const FMT={
+  units:{y:v=>v>=1e4?(v/1e4).toLocaleString("en-US")+"萬":fmt(v),tip:v=>fmt(v)+" 張",cell:v=>fmt(v)},
+  amount:{y:v=>fmt(v),tip:v=>fmt(v)+" 億元",cell:v=>fmt(v)},
+  index:{y:v=>fmt(v),tip:v=>fmtDec(v,1),cell:v=>fmtDec(v,1)},
+  diff:{y:v=>(Math.abs(v)>=1e4?(v/1e4)+"萬":fmt(v)),tip:v=>(v>0?"+":"")+fmt(v)+" 張",cell:v=>(v>0?"+":"")+fmt(v)},
+  share:{y:v=>fmtDec(v,1)+"%",tip:v=>fmtDec(v,2)+"%",cell:v=>fmtDec(v,2)}
+};
+
+/* ---------- 畫面 ---------- */
+function layout(){
+  const first=D.rows[0].date,last=D.rows[D.rows.length-1].date;
+  const ms=Object.keys(METRICS).map(k=>`<button data-m="${k}" class="${state.metric===k?"on":""}">${METRICS[k].t}</button>`).join("");
+  const dis=state.metric==="amount";
+  const chips=cats().map(c=>`<button class="chip ${state.sel.has(c.id)&&!dis?"":"off"}" data-c="${c.id}" ${dis?"disabled":""}><span class="sw" style="background:${c.color}"></span>${c.name}</button>`).join("");
+  $("#main").innerHTML=`
+  <div class="panel">
+    <div class="row"><span class="lbl">時間範圍</span>
+      <input type="date" id="d1" min="${first}" max="${last}" value="${state.start}"> <span>～</span> <input type="date" id="d2" min="${first}" max="${last}" value="${state.end}">
+      <span class="seg" id="quick">${[["1M",1],["3M",3],["6M",6],["1Y",12],["2Y",24]].map(([t,mo])=>`<button data-mo="${mo}">${t}</button>`).join("")}<button data-mo="0">全部</button></span></div>
+    <div class="row"><span class="lbl">顯示指標</span><span class="seg" id="ms">${ms}</span></div>
+    <div class="row"><span class="lbl">類別</span><span class="seg" id="cs">${chips}</span>
+      <button id="allc" ${dis?"disabled":""}>全選</button><button id="nonec" ${dis?"disabled":""}>清除</button></div>
+  </div>
+  <div class="panel"><h2 id="ttl"></h2><div class="note" id="nt"></div><div class="chart" id="ch"></div><div class="stats" id="st"></div></div>
+  <div class="panel"><div class="row" style="justify-content:space-between"><h2>明細資料</h2><button id="csv">⬇ 下載 CSV</button></div><div class="tbl" id="tb"></div></div>`;
+  $("#d1").onchange=e=>{if(e.target.value){state.start=e.target.value;if(state.start>state.end)state.end=state.start;redraw()}};
+  $("#d2").onchange=e=>{if(e.target.value){state.end=e.target.value;if(state.end<state.start)state.start=state.end;redraw()}};
+  $("#quick").onclick=e=>{const mo=e.target.dataset.mo;if(mo==null)return;const L=new Date(last);
+    if(+mo===0)state.start=first;else{L.setMonth(L.getMonth()-mo);state.start=L.toISOString().slice(0,10);if(state.start<first)state.start=first}
+    state.end=last;redraw()};
+  $("#ms").onclick=e=>{const k=e.target.dataset.m;if(k){state.metric=k;redraw()}};
+  $("#cs").onclick=e=>{const b=e.target.closest("button");if(!b||b.disabled)return;const c=b.dataset.c;state.sel.has(c)?state.sel.delete(c):state.sel.add(c);redraw()};
+  $("#allc").onclick=()=>{cats().forEach(c=>state.sel.add(c.id));redraw()};
+  $("#nonec").onclick=()=>{state.sel.clear();redraw()};
+  $("#csv").onclick=downloadCsv;
+}
+function redraw(){layout();draw()}
+function draw(){
+  if(!$("#ch"))layout();
+  CUR=build();
+  const mt=METRICS[state.metric];
+  $("#ttl").textContent=mt.t;$("#nt").textContent=mt.note;
+  if(!CUR||!CUR.series.length){$("#ch").innerHTML='<div class="empty">沒有可顯示的資料（請檢查日期範圍與類別）</div>';$("#st").innerHTML="";$("#tb").innerHTML="";return}
+  const f=FMT[state.metric];
+  lineChart($("#ch"),CUR.dates,CUR.series,{fmtY:f.y,fmtTip:f.tip,label:mt.t});
+  $("#st").innerHTML=CUR.series.map(s=>{
+    const v=s.values.filter(x=>x!=null);if(!v.length)return"";
+    const a=v[0],b=v[v.length-1];
+    return `<span><span class="sw" style="background:${s.color}"></span>${s.name}：期初 <b>${f.cell(a)}</b> → 期末 <b>${f.cell(b)}</b>，最高 <b>${f.cell(Math.max(...v))}</b>／最低 <b>${f.cell(Math.min(...v))}</b></span>`}).join("");
+  const rows=CUR.dates.map((d,i)=>`<tr><td>${d}</td>${CUR.series.map(s=>`<td>${s.values[i]==null?"–":f.cell(s.values[i])}</td>`).join("")}</tr>`).reverse().join("");
+  $("#tb").innerHTML=`<table><thead><tr><th>日期</th>${CUR.series.map(s=>`<th>${s.name}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+function downloadCsv(){
+  if(!CUR)return;
+  const head=["日期",...CUR.series.map(s=>s.name+"（"+METRICS[state.metric].t+"）")];
+  const lines=[head.join(",")];
+  CUR.dates.forEach((d,i)=>lines.push([d,...CUR.series.map(s=>s.values[i]==null?"":(Math.round(s.values[i]*100)/100))].join(",")));
+  const blob=new Blob(["﻿"+lines.join("\n")],{type:"text/csv;charset=utf-8"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);
+  a.download=`margin_${state.metric}_${state.start}_${state.end}.csv`;a.click();URL.revokeObjectURL(a.href);
+}
+let rt;window.addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{if(D&&$("#ch"))draw()},150)});
+load();
+</script>
+</body>
+</html>

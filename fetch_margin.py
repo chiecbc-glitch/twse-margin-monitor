@@ -134,10 +134,22 @@ def parse_industry(js):
     for _, fields, rows in tables_of(js):
         if "代號" in fields and "今日餘額" in fields:
             idx = fields.index("今日餘額")
-            vals = [to_int(r[idx]) for r in rows if len(r) > idx]
-            if any(v is None for v in vals):
-                raise FetchError("個股明細出現無法解析的數字")
-            return sum(vals)
+            total, stocks = None, 0
+            for r in rows:
+                if len(r) <= idx:
+                    continue
+                v = to_int(r[idx])
+                if v is None:
+                    raise FetchError("個股明細出現無法解析的數字")
+                code = str(r[0]).strip()
+                name = str(r[1]).strip() if len(r) > 1 else ""
+                if not code or "合計" in code or "合計" in name:
+                    total = v  # 證交所自帶的「合計」列（代號為空）：不可再當成個股加總
+                else:
+                    stocks += v
+            if total is not None and total != stocks:
+                print(f"  提醒：合計列 {total:,} 與個股加總 {stocks:,} 不一致，採用合計列", file=sys.stderr)
+            return total if total is not None else stocks
     return None
 
 
@@ -162,11 +174,18 @@ def fetch_day(d):
 
 
 # ---------------------------------------------------------------- 存取
+SCHEMA = 2  # v2：修正產業合計重複計算 → 舊版資料自動作廢並重抓
+
+
 def load(out_dir):
     p = os.path.join(out_dir, "margin.json")
     if os.path.exists(p):
         with open(p, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if data.get("schema") != SCHEMA:
+            print(f"偵測到舊版資料（{len(data.get('rows', []))} 筆，產業數字有誤），已清除並重抓。", flush=True)
+            data["rows"] = []
+        return data
     return {"rows": [], "holidays": []}
 
 
@@ -174,6 +193,7 @@ def save(out_dir, data):
     data["rows"].sort(key=lambda r: r["date"])
     data["holidays"] = sorted(set(data["holidays"]))
     data["industries"] = INDUSTRIES
+    data["schema"] = SCHEMA
     data["updated"] = datetime.now(TZ_TW).isoformat(timespec="seconds")
     os.makedirs(out_dir, exist_ok=True)
     body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
