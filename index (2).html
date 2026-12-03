@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>台股融資餘額監測｜電子供應鏈</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;--up:#d92d20;--down:#039855;--accent:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1014;--card:#171a21;--text:#e8eaed;--muted:#9aa0a6;--line:#2a2f3a;--up:#f97066;--down:#32d583;--accent:#6ea8fe}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--muted);font-size:13px;margin-top:2px}
+button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:12px}
+.seg{display:inline-flex;gap:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:16px}
+.card,.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card .k{color:var(--muted);font-size:12px}
+.card .v{font-size:24px;font-weight:650;margin:2px 0;font-variant-numeric:tabular-nums}
+.card .d{font-size:13px;font-variant-numeric:tabular-nums}
+.panel{margin-bottom:16px}
+.panel h2{font-size:15px;margin:0 0 2px}
+.panel .note{color:var(--muted);font-size:12px;margin-bottom:8px}
+.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--muted)}
+.chart{position:relative;width:100%}
+.chart svg{display:block}
+.ax{fill:var(--muted);font-size:11px}
+.tip{position:absolute;top:8px;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none;white-space:nowrap;z-index:2}
+.tip b{display:block;margin-bottom:2px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.legend{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
+.legend button{padding:3px 10px;font-size:12px;display:inline-flex;align-items:center}
+.legend button.off{opacity:.4;text-decoration:line-through}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:500;font-size:12px}
+tr.total td{font-weight:650;border-top:2px solid var(--line)}
+.scroll{overflow-x:auto}
+.empty{padding:40px 16px;text-align:center;color:var(--muted)}
+footer{color:var(--muted);font-size:12px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>台股融資餘額監測</h1>
+      <div class="sub" id="asof">載入中…</div>
+    </div>
+    <div style="display:flex;gap:12px;align-items:center">
+      <a href="timeseries.html" style="color:var(--accent)">時間序列頁 →</a>
+      <button class="primary" id="reload" title="重新讀取最新的 data/margin.js">↻ 重新載入資料</button>
+    </div>
+  </header>
+
+  <div id="main"></div>
+
+  <footer>
+    資料來源：臺灣證券交易所〈信用交易統計〉（MI_MARGN）。融資餘額單位為「張」（1 張＝1,000 股）；整體融資金額單位為仟元，此處換算為億元。<br>
+    各產業僅能由個股明細加總「張數」，證交所未提供產業別的融資金額。「占整體比」＝8 個電子產業融資張數合計 ÷ 整體融資張數，整體含其他產業與 ETF 等，僅為概略指標。<br>
+    漲跌顏色採台股慣例（紅＝增加、綠＝減少），同時以 ▲▼ 標示。本頁僅供資訊參考，非投資建議。
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const PALETTE = ["#2563eb","#f59e0b","#10b981","#ef4444","#8b5cf6","#06b6d4","#ec4899","#64748b"];
+const RANGES = {"1M":21,"3M":63,"6M":126,"1Y":252,"2Y":504,"全部":1e9};
+const state = {range:"6M", mode:"units", hidden:new Set()};
+let D = null;
+
+const fmt = n => n==null ? "–" : Math.round(n).toLocaleString("en-US");
+const fmt1 = n => n==null ? "–" : n.toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:1});
+const cls = v => v>0 ? "up" : v<0 ? "down" : "flat";
+const arrow = v => v>0 ? "▲" : v<0 ? "▼" : "－";
+const sgn = (v,f=fmt) => (v>0?"+":v<0?"−":"") + f(Math.abs(v));
+const delta = (v,f=fmt,suffix="") => v==null||isNaN(v) ? '<span class="flat">–</span>' : `<span class="${cls(v)}">${arrow(v)} ${sgn(v,f)}${suffix}</span>`;
+
+/* ---------- 載入資料（動態插入 script，按鈕可重複載入） ---------- */
+function load(){
+  $("#reload").disabled = true;
+  const old = document.getElementById("dataScript"); if(old) old.remove();
+  delete window.MARGIN_DATA;
+  const s = document.createElement("script");
+  s.id = "dataScript";
+  s.src = "data/margin.js?t=" + Date.now();
+  s.onload = () => { D = window.MARGIN_DATA; $("#reload").disabled = false; render(); };
+  s.onerror = () => { D = null; $("#reload").disabled = false; render(); };
+  document.body.appendChild(s);
+}
+$("#reload").onclick = load;
+
+/* ---------- 圖表工具 ---------- */
+function ticks(min,max,n=5){
+  if(min===max){min-=1;max+=1}
+  const raw=(max-min)/n, p=Math.pow(10,Math.floor(Math.log10(raw))), f=raw/p;
+  const step=(f<1.5?1:f<3?2:f<7?5:10)*p;
+  const lo=Math.floor(min/step)*step, hi=Math.ceil(max/step)*step, t=[];
+  for(let v=lo;v<=hi+step/2;v+=step)t.push(+v.toFixed(10));
+  return t;
+}
+function lineChart(el,dates,series,o){
+  const W=Math.max(el.clientWidth,300), H=o.height||300, m={l:62,r:14,t:12,b:28};
+  const iw=W-m.l-m.r, ih=H-m.t-m.b, vis=series.filter(s=>!s.hidden);
+  let mn=Infinity,mx=-Infinity;
+  vis.forEach(s=>s.values.forEach(v=>{if(v!=null){mn=Math.min(mn,v);mx=Math.max(mx,v)}}));
+  if(!isFinite(mn)){el.innerHTML='<div class="empty">沒有可顯示的資料</div>';return}
+  const tk=ticks(mn,mx), lo=tk[0], hi=tk[tk.length-1], n=dates.length;
+  const X=i=>m.l+(n<2?iw/2:i*iw/(n-1)), Y=v=>m.t+ih-(v-lo)/((hi-lo)||1)*ih;
+  let g="";
+  tk.forEach(v=>{g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text class="ax" x="${m.l-8}" y="${Y(v)+4}" text-anchor="end">${o.fmtY(v)}</text>`});
+  const nx=Math.min(6,n);
+  for(let k=0;k<nx;k++){const i=nx<2?0:Math.round(k*(n-1)/(nx-1));g+=`<text class="ax" x="${X(i)}" y="${H-8}" text-anchor="${k==0?"start":k==nx-1?"end":"middle"}">${dates[i].slice(0,7)}</text>`}
+  vis.forEach(s=>{
+    let d="",pen=false;
+    s.values.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?"L":"M")+X(i).toFixed(1)+","+Y(v).toFixed(1);pen=true});
+    g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.bold?2.6:1.8}" stroke-linejoin="round"/>`;
+  });
+  el.innerHTML=`<svg width="${W}" height="${H}" role="img" aria-label="${o.label||""}">${g}<line id="vl" y1="${m.t}" y2="${m.t+ih}" stroke="var(--muted)" stroke-dasharray="3 3" style="display:none"/></svg><div class="tip"></div>`;
+  const svg=el.querySelector("svg"), vl=el.querySelector("#vl"), tip=el.querySelector(".tip");
+  const move=e=>{
+    const r=svg.getBoundingClientRect(), x=e.clientX-r.left;
+    const i=Math.max(0,Math.min(n-1,Math.round((x-m.l)/iw*(n-1))));
+    vl.setAttribute("x1",X(i));vl.setAttribute("x2",X(i));vl.style.display="";
+    tip.innerHTML=`<b>${dates[i]}</b>`+vis.map(s=>`<div><span class="sw" style="background:${s.color}"></span>${s.name}　${s.values[i]==null?"–":o.fmtTip(s.values[i],s,i)}</div>`).join("");
+    tip.style.display="block";
+    const tw=tip.offsetWidth; tip.style.left=(X(i)+tw+20>W?X(i)-tw-12:X(i)+12)+"px";
+  };
+  svg.addEventListener("pointermove",move);
+  svg.addEventListener("pointerleave",()=>{vl.style.display="none";tip.style.display="none"});
+}
+function spark(vals,color){
+  const v=vals.filter(x=>x!=null); if(v.length<2)return"";
+  const mn=Math.min(...v),mx=Math.max(...v),w=90,h=24; let d="";
+  vals.forEach((x,i)=>{if(x==null)return;d+=(d?"L":"M")+(i*w/(vals.length-1)).toFixed(1)+","+(h-2-(x-mn)/((mx-mn)||1)*(h-4)).toFixed(1)});
+  return `<svg width="${w}" height="${h}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.5"/></svg>`;
+}
+
+/* ---------- 主畫面 ---------- */
+function render(){
+  const main=$("#main");
+  if(!D||!D.rows||!D.rows.length){
+    $("#asof").textContent="尚無資料";
+    main.innerHTML=`<div class="panel empty">還沒有資料。請先執行 <code>python fetch_margin.py --days 730</code>，或到 GitHub Actions 手動執行「Update TWSE margin data」。<br>若直接雙擊開啟本頁，資料檔需位於 <code>data/margin.js</code>。</div>`;
+    return;
+  }
+  const rows=D.rows, last=rows[rows.length-1], prev=rows[rows.length-2];
+  const codes=Object.keys(D.industries);
+  const sumInd=r=>codes.every(c=>r.ind&&r.ind[c]!=null)?codes.reduce((a,c)=>a+r.ind[c],0):null;
+  $("#asof").textContent=`資料更新至 ${last.date}　・　共 ${rows.length} 個交易日（${rows[0].date} 起）　・　產生於 ${(D.updated||"").replace("T"," ").slice(0,16)}`;
+
+  const nrows=Math.min(RANGES[state.range],rows.length), view=rows.slice(-nrows), dates=view.map(r=>r.date);
+  const amt=r=>r.margin_amount_k/1e5;
+  const tot=sumInd(last), totP=prev?sumInd(prev):null;
+  const share=tot/last.margin_units*100, shareP=prev&&totP!=null?totP/prev.margin_units*100:null;
+
+  const cards=[
+    ["整體融資餘額（億元）",fmt(amt(last)),prev?delta(amt(last)-amt(prev),fmt," 億"):""],
+    ["整體融資餘額（張）",fmt(last.margin_units),prev?delta(last.margin_units-prev.margin_units,fmt," 張"):""],
+    ["8 個電子產業融資合計（張）",fmt(tot),totP!=null?delta(tot-totP,fmt," 張"):""],
+    ["電子產業占整體比",fmt1(share)+"%",shareP!=null?delta(share-shareP,v=>v.toFixed(2)," pt"):""],
+  ].map(c=>`<div class="card"><div class="k">${c[0]}</div><div class="v">${c[1]}</div><div class="d">${c[2]} <span class="flat">較前一交易日</span></div></div>`).join("");
+
+  const rb=Object.keys(RANGES).map(k=>`<button data-r="${k}" class="${state.range===k?"on":""}">${k}</button>`).join("");
+  const mb=[["units","融資張數"],["index","指數化（區間起點＝100）"]].map(([k,t])=>`<button data-m="${k}" class="${state.mode===k?"on":""}">${t}</button>`).join("");
+  const legend=codes.map((c,i)=>`<button data-c="${c}" class="${state.hidden.has(c)?"off":""}"><span class="sw" style="background:${PALETTE[i]}"></span>${D.industries[c]}</button>`).join("");
+
+  // 表格
+  const idx=(k)=>rows.length>k?rows[rows.length-1-k]:null;
+  const chg=(cur,old)=>old?(cur/old-1)*100:null;
+  const trs=codes.map((c,i)=>{
+    const cur=last.ind[c], p1=prev&&prev.ind[c], r5=idx(5), r20=idx(20);
+    const spk=spark(view.map(r=>r.ind&&r.ind[c]),PALETTE[i]);
+    return `<tr><td><span class="sw" style="background:${PALETTE[i]}"></span>${D.industries[c]}</td><td>${fmt(cur)}</td><td>${delta(cur-p1)}</td><td>${delta(chg(cur,r5&&r5.ind[c]),v=>v.toFixed(2),"%")}</td><td>${delta(chg(cur,r20&&r20.ind[c]),v=>v.toFixed(2),"%")}</td><td>${fmt1(cur/tot*100)}%</td><td>${spk}</td></tr>`;
+  }).join("");
+  const r5=idx(5), r20=idx(20);
+  const totRow=`<tr class="total"><td>電子產業合計</td><td>${fmt(tot)}</td><td>${delta(totP!=null?tot-totP:null)}</td><td>${delta(r5?chg(tot,sumInd(r5)):null,v=>v.toFixed(2),"%")}</td><td>${delta(r20?chg(tot,sumInd(r20)):null,v=>v.toFixed(2),"%")}</td><td>100%</td><td>${spark(view.map(sumInd),"var(--accent)")}</td></tr>`;
+
+  const age=Math.floor((Date.now()-new Date(last.date+"T00:00:00+08:00"))/864e5);
+  const stale=age>6?`<div class="panel" style="border-color:var(--up)">⚠ 資料已 ${age} 天未更新（最新 ${last.date}）。請到 GitHub 的 Actions 頁面確認自動更新是否正常。</div>`:"";
+  main.innerHTML=`${stale}
+    <div class="cards">${cards}</div>
+    <div class="toolbar"><span class="seg" id="rb" role="group" aria-label="時間範圍">${rb}</span></div>
+    <div class="panel"><h2>整體市場融資餘額（億元）</h2><div class="note">證交所「融資金額」今日餘額</div><div class="chart" id="c1"></div></div>
+    <div class="panel"><h2>電子相關產業融資餘額</h2><div class="note">由各產業個股明細的融資今日餘額加總，單位：張</div>
+      <div class="toolbar"><span class="seg" id="mb" role="group" aria-label="顯示方式">${mb}</span></div>
+      <div class="legend" id="lg">${legend}</div><div class="chart" id="c2"></div></div>
+    <div class="panel"><h2>最新一日各產業融資概況</h2><div class="note">${last.date}；增減幅以交易日計算（5 日＝一週、20 日≈一個月）</div>
+      <div class="scroll"><table><thead><tr><th>產業</th><th>融資餘額（張）</th><th>較前日</th><th>5 日</th><th>20 日</th><th>占電子合計</th><th>區間走勢</th></tr></thead><tbody>${trs}${totRow}</tbody></table></div></div>`;
+
+  drawCharts();
+  $("#rb").onclick=e=>{const k=e.target.dataset.r;if(k){state.range=k;render()}};
+  $("#mb").onclick=e=>{const k=e.target.dataset.m;if(k){state.mode=k;render()}};
+  $("#lg").onclick=e=>{const b=e.target.closest("button");if(!b)return;const c=b.dataset.c;state.hidden.has(c)?state.hidden.delete(c):state.hidden.add(c);render()};
+}
+function drawCharts(){
+  if(!D)return;
+  const rows=D.rows, n=Math.min(RANGES[state.range],rows.length), view=rows.slice(-n), dates=view.map(r=>r.date);
+  lineChart($("#c1"),dates,[{name:"整體融資餘額",color:"var(--accent)",bold:true,values:view.map(r=>r.margin_amount_k/1e5)}],
+    {fmtY:v=>v.toLocaleString("en-US"),fmtTip:v=>fmt(v)+" 億元",label:"整體融資餘額走勢"});
+  const codes=Object.keys(D.industries);
+  const series=codes.map((c,i)=>{
+    const raw=view.map(r=>r.ind&&r.ind[c]!=null?r.ind[c]:null);
+    const base=raw.find(v=>v!=null);
+    return {name:D.industries[c],color:PALETTE[i],bold:c==="24",hidden:state.hidden.has(c),raw,
+      values:state.mode==="units"?raw.map(v=>v==null?null:v/1e4):raw.map(v=>v==null?null:v/base*100)};
+  });
+  lineChart($("#c2"),dates,series,
+    state.mode==="units"
+      ?{fmtY:v=>v.toLocaleString("en-US")+"萬",fmtTip:(v,s,i)=>fmt(s.raw[i])+" 張",label:"各產業融資張數"}
+      :{fmtY:v=>v.toFixed(0),fmtTip:(v,s,i)=>v.toFixed(1)+"（"+fmt(s.raw[i])+" 張）",label:"各產業融資指數化走勢"});
+}
+let rt; window.addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(drawCharts,150)});
+load();
+</script>
+</body>
+</html>
