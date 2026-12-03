@@ -2,8 +2,15 @@ name: Update TWSE margin data
 
 on:
   schedule:
-    - cron: "30 13 * * 1-5"
-    - cron: "30 15 * * 1-5"
+    # 以下為 UTC 時間（台灣 = UTC+8）。GitHub 排程可能延遲或被略過，所以：
+    #  1) 資料約 21:00 公布，在 21:07～23:37 之間排 4 個時段（避開整點、半點的擁擠時段）
+    #  2) 隔天早上 09:17 再補抓一次前一晚漏掉的資料
+    # 已有資料的日子不會重複抓，多跑幾次幾乎沒有成本。
+    - cron: "7 13 * * 1-5"
+    - cron: "37 13 * * 1-5"
+    - cron: "37 14 * * 1-5"
+    - cron: "37 15 * * 1-5"
+    - cron: "17 1 * * 2-6"
   workflow_dispatch:
     inputs:
       days:
@@ -27,14 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Fetch data
+        id: fetch
         continue-on-error: true
-        run: python fetch_margin.py --days "${{ inputs.days || '7' }}" --budget-minutes "${{ inputs.budget_minutes || '20' }}"
+        run: python3 fetch_margin.py --days "${{ inputs.days || '7' }}" --budget-minutes "${{ inputs.budget_minutes || '20' }}"
 
+      # 無論抓取成功與否，都先把已抓到的資料存回 repo
       - name: Commit data
         if: always()
         run: |
@@ -48,3 +53,29 @@ jobs:
             git pull --rebase origin "${GITHUB_REF_NAME}" || true
             git push
           fi
+
+      # 失敗通知：存完資料後，若爬蟲失敗就把這次執行標成失敗（GitHub 會寄信通知）
+      - name: Fail if the scraper failed
+        if: steps.fetch.outcome == 'failure'
+        run: |
+          echo "::error::爬蟲執行失敗（可能被證交所限流或網頁格式變更），請查看 Fetch data 步驟的紀錄"
+          exit 1
+
+      # 資料過舊檢查：最新一筆超過 6 天（含連假）仍未更新就標成失敗
+      - name: Check data freshness
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          from datetime import datetime, timedelta, timezone
+          try:
+              rows = json.load(open("data/margin.json", encoding="utf-8"))["rows"]
+              last = max(r["date"] for r in rows)
+          except Exception as e:
+              print(f"::error::讀不到資料檔：{e}"); sys.exit(1)
+          today = datetime.now(timezone(timedelta(hours=8))).date()
+          age = (today - datetime.fromisoformat(last).date()).days
+          print(f"最新資料 {last}，距今 {age} 天")
+          if age > 6:
+              print(f"::error::資料已 {age} 天未更新（最新 {last}）"); sys.exit(1)
+          PY
